@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>MemeFinder</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;600;700&display=swap" rel="stylesheet" />
+<style>
+  :root {
+    --bg: #0d0d12; --card: #17171f; --line: #2a2a36; --text: #f2f2f7; --muted: #9a9aab;
+    --accent: #3ecf8e; --accent2: #ffd23f; --danger: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font-family: "Space Grotesk", system-ui, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 32px 16px 80px; }
+  h1 { font-size: clamp(2.2rem, 6vw, 3.6rem); margin: 0; letter-spacing: -0.03em; }
+  h1 span { color: var(--accent); }
+  .sub { color: var(--muted); margin: 8px 0 28px; font-size: 1.1rem; }
+  form.search { display: flex; gap: 8px; }
+  form.search input {
+    flex: 1; min-width: 0; font: inherit; font-size: 1.25rem; padding: 16px 18px; border-radius: 14px;
+    border: 2px solid var(--line); background: var(--card); color: var(--text); outline: none;
+  }
+  form.search input:focus { border-color: var(--accent); }
+  button { font: inherit; font-weight: 700; border: 0; border-radius: 14px; padding: 0 22px; cursor: pointer;
+    background: var(--accent); color: #062b1b; }
+  button:disabled { opacity: .5; cursor: wait; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
+  .chip { background: var(--card); border: 1px solid var(--line); color: var(--muted); border-radius: 999px;
+    padding: 6px 12px; font-size: .9rem; cursor: pointer; }
+  .chip:hover { color: var(--text); border-color: var(--accent); }
+  .understood { margin: 22px 0 6px; color: var(--muted); min-height: 1.4em; }
+  .understood b { color: var(--accent2); font-weight: 600; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; margin-top: 12px; }
+  .meme { background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden;
+    display: flex; flex-direction: column; animation: pop .35s ease both; }
+  .meme img { width: 100%; aspect-ratio: 1; object-fit: contain; background: #000; }
+  .meme .body { padding: 12px 14px 14px; font-size: .9rem; }
+  .meme .score { color: var(--accent); font-weight: 700; font-size: .8rem; }
+  .meme .desc { color: var(--muted); margin: 6px 0 8px; }
+  .meme ul { margin: 0; padding-left: 18px; color: var(--text); }
+  .meme li { margin: 2px 0; }
+  .meme.first { border-color: var(--accent2); box-shadow: 0 0 0 2px var(--accent2); }
+  @keyframes pop { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
+  section { margin-top: 48px; }
+  h2 { font-size: 1.3rem; margin: 0 0 12px; }
+  .drop { border: 2px dashed var(--line); border-radius: 16px; padding: 28px; text-align: center; color: var(--muted);
+    cursor: pointer; transition: .15s; }
+  .drop.over, .drop:hover { border-color: var(--accent); color: var(--text); }
+  .log { margin-top: 10px; font-size: .9rem; color: var(--muted); }
+  .log .ok { color: var(--accent); } .log .err { color: var(--danger); }
+  .empty { color: var(--muted); padding: 24px 0; }
+  footer { margin-top: 60px; color: var(--muted); font-size: .85rem; text-align: center; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Meme<span>Finder</span> 🧠</h1>
+  <p class="sub">Busca los memes de tu grupo por lo que <em>significan</em>, no por lo que dicen.</p>
+
+  <form class="search" id="searchForm">
+    <input id="q" placeholder="cuando llegas tarde al carrete…" autocomplete="off" />
+    <button id="searchBtn">Buscar</button>
+  </form>
+  <div class="chips" id="examples"></div>
+  <div class="understood" id="understood"></div>
+  <div class="grid" id="results"></div>
+
+  <section>
+    <h2>➕ Subir memes</h2>
+    <label class="drop" id="drop">
+      Arrastra memes acá o toca para elegir (puedes elegir varios)
+      <input type="file" id="file" accept="image/*" multiple hidden />
+    </label>
+    <div class="log" id="log"></div>
+  </section>
+
+  <section>
+    <h2>🗂️ Todos los memes (<span id="count">0</span>)</h2>
+    <div class="grid" id="all"></div>
+  </section>
+
+  <footer>Supabase Storage + pgvector + Edge Functions (gte-small) + Claude</footer>
+</main>
+
+<script type="module">
+  import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm";
+
+  const SUPABASE_URL = "https://nbinodasdrmkflwqmvst.supabase.co";
+  const SUPABASE_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5iaW5vZGFzZHJta2Zsd3FtdnN0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY5Mzk4OTQsImV4cCI6MjExMjUxNTg5NH0.0wEvUutbpH8QLAzjgQSSg1degyXspiotTaQtMpnXt4k";
+  const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+  const $ = (id) => document.getElementById(id);
+  const publicUrl = (path) => sb.storage.from("memes").getPublicUrl(path).data.publicUrl;
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+  const EXAMPLES = [
+    "cuando llegas tarde al carrete",
+    "lunes en la mañana",
+    "cuando el profe dice que hay prueba sorpresa",
+    "cuando te dejan en visto",
+    "yo fingiendo que entiendo",
+  ];
+  $("examples").innerHTML = EXAMPLES.map((e) => `<button type="button" class="chip">${esc(e)}</button>`).join("");
+  $("examples").onclick = (ev) => {
+    if (ev.target.classList.contains("chip")) { $("q").value = ev.target.textContent; search(); }
+  };
+
+  function card(m, i, showScore) {
+    const sits = (m.situations_es ?? []).slice(0, 3).map((s) => `<li>${esc(s)}</li>`).join("");
+    const score = showScore ? `<div class="score">${Math.round(m.similarity * 100)}% match</div>` : "";
+    return `<div class="meme ${showScore && i === 0 ? "first" : ""}" style="animation-delay:${i * 60}ms">
+      <img src="${publicUrl(m.image_path)}" alt="${esc(m.description)}" loading="lazy" />
+      <div class="body">${score}<div class="desc">${esc(m.description)}</div>
+      <div>🤖 sirve para:</div><ul>${sits}</ul></div></div>`;
+  }
+
+  async function search(ev) {
+    ev?.preventDefault();
+    const query = $("q").value.trim();
+    if (!query) return;
+    $("searchBtn").disabled = true;
+    $("understood").textContent = "🤔 pensando…";
+    $("results").innerHTML = "";
+    const { data, error } = await sb.functions.invoke("search", { body: { query } });
+    $("searchBtn").disabled = false;
+    if (error || data?.error) {
+      $("understood").innerHTML = `<span style="color:var(--danger)">Error: ${esc(data?.error ?? error.message)}</span>`;
+      return;
+    }
+    $("understood").innerHTML = `La IA entendió: <b>“${esc(data.understood_as)}”</b>`;
+    $("results").innerHTML = data.results.length
+      ? data.results.map((m, i) => card(m, i, true)).join("")
+      : `<div class="empty">Todavía no hay memes. ¡Sube algunos abajo!</div>`;
+  }
+  $("searchForm").onsubmit = search;
+
+  // Redimensiona a máx 1024px y comprime a JPEG para subir rápido.
+  function shrink(file) {
+    if (file.type === "image/gif") return Promise.resolve(file);
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        const s = Math.min(1, 1024 / Math.max(img.width, img.height));
+        const c = document.createElement("canvas");
+        c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+        c.toBlob((b) => (b ? resolve(b) : reject(new Error("no se pudo procesar"))), "image/jpeg", 0.85);
+      };
+      img.onerror = () => reject(new Error("imagen inválida"));
+      img.src = URL.createObjectURL(file);
+    });
+  }
+
+  function log(html) { const d = document.createElement("div"); d.innerHTML = html; $("log").prepend(d); return d; }
+
+  async function uploadOne(file) {
+    const line = log(`⏳ ${esc(file.name)}: subiendo…`);
+    try {
+      const blob = await shrink(file);
+      const ext = blob.type === "image/gif" ? "gif" : "jpg";
+      const path = `${crypto.randomUUID()}.${ext}`;
+      const up = await sb.storage.from("memes").upload(path, blob, { contentType: blob.type });
+      if (up.error) throw up.error;
+      line.innerHTML = `🤖 ${esc(file.name)}: la IA está mirando el meme…`;
+      const { data, error } = await sb.functions.invoke("ingest", { body: { image_path: path } });
+      if (error || data?.error) throw new Error(data?.error ?? error.message);
+      line.innerHTML = `<span class="ok">✅ ${esc(file.name)}: ${esc(data.situations_es?.[0] ?? "listo")}</span>`;
+    } catch (e) {
+      line.innerHTML = `<span class="err">❌ ${esc(file.name)}: ${esc(e.message)}</span>`;
+    }
+  }
+
+  async function uploadMany(files) {
+    const list = [...files].filter((f) => f.type.startsWith("image/"));
+    // de a 3 en paralelo
+    for (let i = 0; i < list.length; i += 3) await Promise.all(list.slice(i, i + 3).map(uploadOne));
+    loadAll();
+  }
+
+  $("file").onchange = (e) => uploadMany(e.target.files);
+  const drop = $("drop");
+  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add("over"); };
+  drop.ondragleave = () => drop.classList.remove("over");
+  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove("over"); uploadMany(e.dataTransfer.files); };
+
+  async function loadAll() {
+    const { data } = await sb.from("memes")
+      .select("id, image_path, description, situations_es")
+      .order("created_at", { ascending: false });
+    $("count").textContent = data?.length ?? 0;
+    $("all").innerHTML = (data ?? []).map((m, i) => card(m, i, false)).join("")
+      || `<div class="empty">Aún no hay memes.</div>`;
+  }
+  loadAll();
+</script>
+</body>
+</html>
