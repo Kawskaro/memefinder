@@ -10,7 +10,8 @@ const cors = {
 };
 
 const GEMINI_KEY = Deno.env.get("GEMINI_API_KEY");
-const GEMINI_MODEL = Deno.env.get("GEMINI_MODEL") ?? "gemini-flash-latest";
+// Modelos rápidos primero; si uno está saturado (503/429) se prueba el siguiente.
+const MODELS = (Deno.env.get("GEMINI_MODELS") ?? "gemini-flash-lite-latest,gemini-flash-latest").split(",");
 
 const PROMPT = `Eres experto en memes y cultura de internet (incluido el slang chileno).
 Mira este meme y devuelve:
@@ -36,28 +37,48 @@ const supabase = createClient(
   Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
 );
 
-async function describeMeme(bytes: Uint8Array, mimeType: string) {
+async function gemini(body: unknown, timeoutMs: number): Promise<string> {
   if (!GEMINI_KEY) throw new Error("falta el secret GEMINI_API_KEY");
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY },
-      body: JSON.stringify({
-        contents: [{
-          parts: [
-            { inline_data: { mime_type: mimeType, data: encodeBase64(bytes) } },
-            { text: PROMPT },
-          ],
-        }],
-        generationConfig: { responseMimeType: "application/json", responseSchema: SCHEMA },
-      }),
-    },
-  );
-  const json = await res.json();
-  if (!res.ok) throw new Error(`Gemini ${res.status}: ${json?.error?.message ?? "error"}`);
-  const text = json?.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) throw new Error("Gemini no pudo analizar este meme");
+  const deadline = Date.now() + timeoutMs;
+  let lastError = "sin respuesta";
+  for (const model of MODELS) {
+    const left = deadline - Date.now();
+    if (left < 500) break;
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model.trim()}:generateContent`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY },
+          body: JSON.stringify(body),
+          signal: AbortSignal.timeout(left),
+        },
+      );
+      const json = await res.json();
+      if (!res.ok) {
+        lastError = `${model} ${res.status}: ${json?.error?.message ?? "error"}`;
+        continue;
+      }
+      const text = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+      if (text) return text;
+      lastError = `${model}: respuesta vacía`;
+    } catch (e) {
+      lastError = `${model}: ${(e as Error).name === "TimeoutError" ? "timeout" : (e as Error).message}`;
+    }
+  }
+  throw new Error(`Gemini no respondió (${lastError}). Intenta de nuevo.`);
+}
+
+async function describeMeme(bytes: Uint8Array, mimeType: string) {
+  const text = await gemini({
+    contents: [{
+      parts: [
+        { inline_data: { mime_type: mimeType, data: encodeBase64(bytes) } },
+        { text: PROMPT },
+      ],
+    }],
+    generationConfig: { responseMimeType: "application/json", responseSchema: SCHEMA },
+  }, 60000);
   return JSON.parse(text) as {
     ocr_text: string;
     description: string;
