@@ -9,7 +9,7 @@ Lo que lo hace viable:
 - **Nada que compilar**: frontend = un solo `index.html` con `supabase-js` por CDN. No hace falta Node.
 - **Backend 100% Supabase**: tablas, pgvector, Storage y Edge Functions se crean/despliegan vía MCP desde acá, sin CLI.
 - **Embeddings gratis**: modelo `gte-small` integrado en Edge Functions (sin API externa).
-- **Una sola API key externa**: Claude (para "ver" el meme y entender la búsqueda).
+- **Una sola API key externa, gratis**: Gemini free tier de Google AI Studio (para "ver" el meme y entender la búsqueda). Se eligió en vez de Claude porque no pide tarjeta.
 
 ## El truco que hace que funcione bien (y que impresiona)
 

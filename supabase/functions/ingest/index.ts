@@ -1,9 +1,7 @@
 // Recibe { image_path } de un meme ya subido al bucket "memes",
-// Claude lo "mira" y describe para qué sirve, se vectoriza con gte-small y se guarda.
+// Gemini (free tier) lo "mira" y describe para qué sirve, se vectoriza con gte-small y se guarda.
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
-import Anthropic from "npm:@anthropic-ai/sdk";
-import { zodOutputFormat } from "npm:@anthropic-ai/sdk/helpers/zod";
-import { z } from "npm:zod";
+import { encodeBase64 } from "jsr:@std/encoding@1/base64";
 import { createClient } from "npm:@supabase/supabase-js@2";
 
 const cors = {
@@ -11,12 +9,8 @@ const cors = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
-const MemeSchema = z.object({
-  ocr_text: z.string(),
-  description: z.string(),
-  situations_es: z.array(z.string()),
-  situations_en: z.array(z.string()),
-});
+const GEMINI_KEY = Deno.env.get("GEMINI_API_KEY");
+const GEMINI_MODEL = Deno.env.get("GEMINI_MODEL") ?? "gemini-flash-latest";
 
 const PROMPT = `Eres experto en memes y cultura de internet (incluido el slang chileno).
 Mira este meme y devuelve:
@@ -25,36 +19,62 @@ Mira este meme y devuelve:
 - situations_es: 6 situaciones concretas de la vida real en las que alguien mandaría este meme a su grupo de amigos, en español chileno informal y cortas (ej: "cuando llegas tarde al carrete").
 - situations_en: las mismas 6 situaciones traducidas al inglés, explicando el significado (no traduzcas slang literal).`;
 
+const SCHEMA = {
+  type: "OBJECT",
+  properties: {
+    ocr_text: { type: "STRING" },
+    description: { type: "STRING" },
+    situations_es: { type: "ARRAY", items: { type: "STRING" } },
+    situations_en: { type: "ARRAY", items: { type: "STRING" } },
+  },
+  required: ["ocr_text", "description", "situations_es", "situations_en"],
+};
+
 const embedder = new Supabase.ai.Session("gte-small");
-const anthropic = new Anthropic(); // lee ANTHROPIC_API_KEY de los secrets
 const supabase = createClient(
   Deno.env.get("SUPABASE_URL")!,
   Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
 );
+
+async function describeMeme(bytes: Uint8Array, mimeType: string) {
+  if (!GEMINI_KEY) throw new Error("falta el secret GEMINI_API_KEY");
+  const res = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${GEMINI_MODEL}:generateContent`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": GEMINI_KEY },
+      body: JSON.stringify({
+        contents: [{
+          parts: [
+            { inline_data: { mime_type: mimeType, data: encodeBase64(bytes) } },
+            { text: PROMPT },
+          ],
+        }],
+        generationConfig: { responseMimeType: "application/json", responseSchema: SCHEMA },
+      }),
+    },
+  );
+  const json = await res.json();
+  if (!res.ok) throw new Error(`Gemini ${res.status}: ${json?.error?.message ?? "error"}`);
+  const text = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!text) throw new Error("Gemini no pudo analizar este meme");
+  return JSON.parse(text) as {
+    ocr_text: string;
+    description: string;
+    situations_es: string[];
+    situations_en: string[];
+  };
+}
 
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
     const { image_path } = await req.json();
     if (!image_path) throw new Error("falta image_path");
-    const imageUrl = supabase.storage.from("memes").getPublicUrl(image_path).data.publicUrl;
 
-    const response = await anthropic.messages.parse({
-      model: "claude-opus-5-5",
-      max_tokens: 4000,
-      output_config: { effort: "low", format: zodOutputFormat(MemeSchema) },
-      messages: [{
-        role: "user",
-        content: [
-          { type: "image", source: { type: "url", url: imageUrl } },
-          { type: "text", text: PROMPT },
-        ],
-      }],
-    });
-    if (response.stop_reason === "refusal" || !response.parsed_output) {
-      throw new Error("Claude no pudo analizar este meme");
-    }
-    const meme = response.parsed_output;
+    const { data: file, error: dlError } = await supabase.storage.from("memes").download(image_path);
+    if (dlError || !file) throw new Error("no encontré la imagen en Storage");
+    const meme = await describeMeme(new Uint8Array(await file.arrayBuffer()), file.type || "image/jpeg");
 
     const embedding = await embedder.run(meme.situations_en.join(". "), {
       mean_pool: true,
